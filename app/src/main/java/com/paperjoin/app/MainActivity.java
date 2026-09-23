@@ -74,6 +74,7 @@ public final class MainActivity extends Activity {
     };
     private PdfEngine engine;
     private SessionStore session;
+    private AppUpdater updater;
     private PagesAdapter adapter;
     private RecyclerView grid;
     private ItemTouchHelper touchHelper;
@@ -156,6 +157,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         engine = new PdfEngine(this);
         session = new SessionStore(this);
+        updater = new AppUpdater(this);
         if (state != null) {
             compression = state.getInt("compression", 1);
             outputName = state.getString("filename", "合頁文件");
@@ -194,6 +196,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         cancelImageHold();
+        if (updater != null) updater.close();
         worker.shutdown();
         super.onDestroy();
     }
@@ -201,7 +204,16 @@ public final class MainActivity extends Activity {
     @Override protected void onPause() {
         cancelImageHold();
         consumeHoldTouch = false;
+        if (updater != null) updater.onPause();
         super.onPause();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (updater != null) {
+            updater.onResume();
+            if (!busy) updater.checkAutomatically();
+        }
     }
 
     private void buildUi() {
@@ -229,12 +241,11 @@ public final class MainActivity extends Activity {
         LinearLayout brand = column();
         brand.setPadding(dp(10), 0, 0, 0);
         brand.addView(label("合頁", 23, INK, true));
-        brand.addView(label("PAPERJOIN  /  PDF 工作室", 10, MUTED, false));
+        brand.addView(label("PAPERJOIN  /  本機文件處理", 10, MUTED, false));
         header.addView(brand, new LinearLayout.LayoutParams(0, dp(48), 1));
-        TextView badge = label("●  離線處理", 11, MUTED, false);
-        badge.setPadding(dp(10), dp(6), dp(10), dp(6));
-        badge.setBackground(shape(PANEL, 6, LINE));
-        header.addView(badge);
+        Button update = button("檢查更新", false, v -> updater.checkManually());
+        controls.add(update);
+        header.addView(update, lp(88, 44));
         root.addView(header);
         root.addView(space(8));
 
@@ -321,7 +332,7 @@ public final class MainActivity extends Activity {
         emptyTitle.setGravity(Gravity.CENTER);
         emptyTitle.setPadding(0, dp(12), 0, dp(8));
         emptyBox.addView(emptyTitle);
-        TextView emptySub = label("加入 PDF 或圖片即可開始\n支援多選 · 頁面預覽 · 自由排序", 12, MUTED, false);
+        TextView emptySub = label("加入 PDF、圖片或 Office 文件\nWord、PowerPoint、Excel 皆轉為 PDF", 12, MUTED, false);
         emptySub.setGravity(Gravity.CENTER);
         emptySub.setLineSpacing(dp(4), 1);
         emptyBox.addView(emptySub);
@@ -434,7 +445,11 @@ public final class MainActivity extends Activity {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"application/pdf", "image/*"});
+        String[] mimeTypes = new String[OfficeConverter.MIME_TYPES.length + 2];
+        mimeTypes[0] = "application/pdf";
+        mimeTypes[1] = "image/*";
+        System.arraycopy(OfficeConverter.MIME_TYPES, 0, mimeTypes, 2, OfficeConverter.MIME_TYPES.length);
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes);
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try { startActivityForResult(intent, PICK); }
@@ -473,14 +488,24 @@ public final class MainActivity extends Activity {
 
     private void importFiles(List<Uri> uris) {
         if (busy || uris.isEmpty()) return;
+        final int capacity = PdfEngine.MAX_PAGES - pages.size();
+        if (capacity <= 0) { toast("工作區已達 " + PdfEngine.MAX_PAGES + " 頁，請先移除部分頁面"); return; }
         setBusy(true, "正在加入檔案…");
         worker.execute(() -> {
             List<PageItem> added = new ArrayList<>();
             List<String> errors = new ArrayList<>();
             for (int i = 0; i < uris.size(); i++) {
                 final int current = i + 1;
+                int remaining = capacity - added.size();
+                if (remaining <= 0) {
+                    errors.add("工作區已達 " + PdfEngine.MAX_PAGES + " 頁，其餘 " + (uris.size() - i) + " 個檔案未加入。");
+                    break;
+                }
                 ui(() -> setProgress("加入檔案 " + current + " / " + uris.size()));
-                try { added.addAll(engine.importUri(uris.get(i))); }
+                try { added.addAll(engine.importUri(uris.get(i), remaining, (done, total) -> {
+                    if (done == 0 || done == total || done % 10 == 0)
+                        ui(() -> setProgress("檔案 " + current + " / " + uris.size() + " · 頁面 " + done + " / " + total));
+                })); }
                 catch (Exception e) { errors.add("第 " + current + " 個檔案：" + message(e)); }
             }
             ui(() -> {
@@ -676,7 +701,7 @@ public final class MainActivity extends Activity {
         HashSet<String> files = new HashSet<>();
         long bytes = 0;
         for (PageItem p : pages) if (files.add(p.sourcePath)) bytes += new File(p.sourcePath).length();
-        count.setText(pages.isEmpty() ? "PDF、JPG、PNG、WebP · 可一次選取多個檔案" :
+        count.setText(pages.isEmpty() ? "PDF、圖片、Office 文件 · 可批量加入" :
             pages.size() + " 頁  ·  " + files.size() + " 個來源  ·  " + size(bytes));
         selectionLabel.setText(selected.isEmpty() ? "長按拖拉排序 · 按住圖片 1 秒多選 · 點圖放大" :
             "已選 " + selected.size() + " 頁 · 點圖繼續多選 · 旋轉只套用選取頁面");

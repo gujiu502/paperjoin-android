@@ -26,6 +26,7 @@ import com.tom_roush.pdfbox.text.PDFTextStripper;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -34,6 +35,159 @@ import java.util.Random;
 
 /** Run with connectedDebugAndroidTest; exercises real PDFBox and Android PdfRenderer. */
 public class PdfEngineTest extends InstrumentationTestCase {
+    public void testThousandPageImportExportAndLimitCleanup() throws Exception {
+        Context context = getInstrumentation().getTargetContext();
+        PdfEngine engine = new PdfEngine(context);
+        File input = new File(context.getCacheDir(), "thousand-pages.pdf");
+        File oversized = new File(context.getCacheDir(), "thousand-and-one-pages.pdf");
+        List<PageItem> pages = new ArrayList<>();
+        File output = null;
+        int sourcesBefore = fileCount(new File(context.getFilesDir(), "sources"));
+        int thumbnailsBefore = fileCount(new File(context.getFilesDir(), "thumbnails"));
+        try {
+            writeNumberedPdf(input, 1000, 1);
+            List<Integer> progress = new ArrayList<>();
+            pages = engine.importUri(Uri.fromFile(input), 1000, (done, total) -> {
+                assertEquals(1000, total);
+                progress.add(done);
+            });
+            assertEquals(1000, pages.size());
+            assertEquals(1001, progress.size());
+            for (int i = 0; i <= 1000; i++) assertEquals(i, (int) progress.get(i));
+            for (PageItem item : pages) assertTrue(new File(item.thumbnailPath).length() > 0);
+            pages.get(999).rotation = 180;
+            output = engine.export(pages, 2, null);
+            try (PDDocument doc = PDDocument.load(output)) {
+                assertEquals(1000, doc.getNumberOfPages());
+                for (int index : new int[]{0, 499, 999}) {
+                    assertPageText(doc, index, "PAGE" + (index + 1));
+                    PDResources resources = doc.getPage(index).getResources();
+                    PDImageXObject image = (PDImageXObject) resources.getXObject(COSName.getPDFName("Photo"));
+                    assertNotNull("Shared image on page " + index, image);
+                    assertEquals(8, image.getWidth());
+                }
+                assertEquals(270, doc.getPage(999).getRotation());
+                assertSame("Shared resources must stay shared", doc.getPage(0).getResources().getCOSObject(),
+                        doc.getPage(999).getResources().getCOSObject());
+            }
+            int sourceCount = fileCount(new File(context.getFilesDir(), "sources"));
+            int thumbnailCount = fileCount(new File(context.getFilesDir(), "thumbnails"));
+            writeNumberedPdf(oversized, 1001, 1);
+            for (int remaining : new int[]{1000, 999, 0}) {
+                File rejected = remaining == 1000 ? oversized : input;
+                try {
+                    engine.importUri(Uri.fromFile(rejected), remaining, (done, total) -> fail("Limit must be checked before thumbnails"));
+                    fail("Exceeded page limit accepted: " + remaining);
+                } catch (IOException expected) { assertTrue(expected.getMessage().contains("1000")); }
+                assertEquals(sourceCount, fileCount(new File(context.getFilesDir(), "sources")));
+                assertEquals(thumbnailCount, fileCount(new File(context.getFilesDir(), "thumbnails")));
+            }
+            int exportCount = fileCount(new File(context.getFilesDir(), "exports"));
+            List<PageItem> tooMany = new ArrayList<>(pages);
+            tooMany.add(pages.get(0).copy());
+            try { engine.export(tooMany, 0, null); fail("1001-page export accepted"); }
+            catch (IOException expected) { assertTrue(expected.getMessage().contains("1000")); }
+            assertEquals(exportCount, fileCount(new File(context.getFilesDir(), "exports")));
+            try {
+                engine.importUri(Uri.fromFile(input), 1000, (done, total) -> {
+                    if (done == 2) Thread.currentThread().interrupt();
+                });
+                fail("Cancelled import accepted");
+            } catch (IOException expected) { assertTrue(expected.getMessage().contains("取消")); }
+            finally { Thread.interrupted(); }
+            assertEquals(sourceCount, fileCount(new File(context.getFilesDir(), "sources")));
+            assertEquals(thumbnailCount, fileCount(new File(context.getFilesDir(), "thumbnails")));
+        } finally {
+            for (PageItem item : pages) {
+                new File(item.thumbnailPath).delete();
+                new File(item.sourcePath).delete();
+            }
+            input.delete();
+            oversized.delete();
+            if (output != null) output.delete();
+        }
+        assertEquals(sourcesBefore, fileCount(new File(context.getFilesDir(), "sources")));
+        assertEquals(thumbnailsBefore, fileCount(new File(context.getFilesDir(), "thumbnails")));
+    }
+
+    public void testManySourcesCloseEarlyAndPreserveInterleavedOrder() throws Exception {
+        Context context = getInstrumentation().getTargetContext();
+        PdfEngine engine = new PdfEngine(context);
+        List<File> sources = new ArrayList<>();
+        List<PageItem> order = new ArrayList<>();
+        File output = null;
+        try {
+            for (int i = 0; i < 128; i++) {
+                File file = new File(context.getCacheDir(), "many-sources-" + i + ".pdf");
+                sources.add(file);
+                writeNumberedPdf(file, 1, i + 1);
+                PageItem item = new PageItem();
+                item.sourcePath = file.getAbsolutePath();
+                item.isPdf = true;
+                order.add(item);
+            }
+            for (int i = 127; i >= 0; i--) {
+                PageItem repeated = order.get(i).copy();
+                repeated.rotation = 90;
+                order.add(repeated);
+            }
+            int descriptorsBefore = fileCount(new File("/proc/self/fd"));
+            int[] peakDescriptors = {descriptorsBefore};
+            output = engine.export(order, 0, (done, total) ->
+                    peakDescriptors[0] = Math.max(peakDescriptors[0], fileCount(new File("/proc/self/fd"))));
+            assertTrue("Source handles must stay bounded: " + descriptorsBefore + " -> " + peakDescriptors[0],
+                    peakDescriptors[0] < descriptorsBefore + 48);
+            try (PDDocument doc = PDDocument.load(output)) {
+                assertEquals(256, doc.getNumberOfPages());
+                assertPageText(doc, 0, "PAGE1");
+                assertPageText(doc, 127, "PAGE128");
+                assertPageText(doc, 128, "PAGE128");
+                assertPageText(doc, 255, "PAGE1");
+                assertEquals(90, doc.getPage(0).getRotation());
+                assertEquals(180, doc.getPage(255).getRotation());
+            }
+        } finally {
+            for (File source : sources) source.delete();
+            if (output != null) output.delete();
+        }
+    }
+
+    private static int fileCount(File directory) {
+        String[] files = directory.list();
+        return files == null ? 0 : files.length;
+    }
+
+    private static void assertPageText(PDDocument doc, int index, String expected) throws IOException {
+        PDFTextStripper text = new PDFTextStripper();
+        text.setStartPage(index + 1);
+        text.setEndPage(index + 1);
+        assertEquals(expected, text.getText(doc).replaceAll("\\s+", ""));
+    }
+
+    private static void writeNumberedPdf(File file, int count, int firstNumber) throws IOException {
+        Bitmap bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888);
+        bitmap.eraseColor(Color.RED);
+        try (PDDocument doc = new PDDocument()) {
+            PDResources resources = new PDResources();
+            resources.put(COSName.getPDFName("Photo"), LosslessFactory.createFromImage(doc, bitmap));
+            for (int i = 0; i < count; i++) {
+                PDPage page = new PDPage(new PDRectangle(100, 140));
+                page.setResources(resources);
+                if (i == count - 1) page.setRotation(90);
+                doc.addPage(page);
+                try (PDPageContentStream stream = new PDPageContentStream(doc, page)) {
+                    stream.beginText();
+                    stream.setFont(PDType1Font.HELVETICA, 8);
+                    stream.newLineAtOffset(10, 100);
+                    stream.showText("PAGE " + (i + firstNumber));
+                    stream.endText();
+                    stream.drawImage((PDImageXObject) resources.getXObject(COSName.getPDFName("Photo")), 10, 10, 20, 20);
+                }
+            }
+            doc.save(file);
+        } finally { bitmap.recycle(); }
+    }
+
     public void testMergeRotateCompressAndRejectInvalidInput() throws Exception {
         Context context = getInstrumentation().getTargetContext();
         PdfEngine engine = new PdfEngine(context);

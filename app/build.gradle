@@ -7,8 +7,16 @@ def signingFile = rootProject.file('.signing/signing.properties')
 if (signingFile.exists()) signingFile.withInputStream { signing.load(it) }
 def signingValue = { env, key -> System.getenv(env) ?: signing.getProperty(key) }
 def releaseKey = signingValue('ANDROID_KEYSTORE_PATH', 'storeFile')
-def appVersion = providers.gradleProperty('versionName').getOrElse('1.0.2')
-def parts = appVersion.tokenize('.').collect { it.toInteger() }
+def appVersion = providers.gradleProperty('versionName').getOrElse('1.1.0')
+def versionParts = appVersion.tokenize('.').collect { it.toInteger() }
+if (versionParts.size() != 3 || versionParts.any { it < 0 || it > 999 })
+    throw new GradleException('versionName must be MAJOR.MINOR.PATCH with each value between 0 and 999.')
+def generatedVersionCode = versionParts[0] * 1000000 + versionParts[1] * 1000 + versionParts[2]
+def explicitVersionCode = providers.gradleProperty('versionCode').getOrNull()
+def appVersionCode = explicitVersionCode == null ? generatedVersionCode : explicitVersionCode.toInteger()
+def officeAbis = providers.gradleProperty('officeAbis').getOrElse('arm64-v8a,armeabi-v7a,x86_64,x86')
+def officeBuildDir = layout.buildDirectory.dir('office-downloads')
+def officeGeneratedDir = layout.buildDirectory.dir('office-generated')
 
 android {
     namespace 'com.paperjoin.app'
@@ -18,7 +26,7 @@ android {
         applicationId 'com.paperjoin.app'
         minSdk 23
         targetSdk 35
-        versionCode providers.gradleProperty('versionCode').getOrElse("${parts[0] * 1000000 + parts[1] * 1000 + parts[2]}").toInteger()
+        versionCode appVersionCode
         versionName appVersion
         testInstrumentationRunner 'android.test.InstrumentationTestRunner'
     }
@@ -47,11 +55,37 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 
+    sourceSets {
+        main {
+            assets.srcDir(officeGeneratedDir.map { it.dir('assets') })
+            jniLibs.srcDir(officeGeneratedDir.map { it.dir('jniLibs') })
+        }
+    }
+
     packaging {
+        jniLibs {
+            useLegacyPackaging true
+        }
         resources.excludes += ['META-INF/DEPENDENCIES']
         resources.merges += ['META-INF/LICENSE', 'META-INF/LICENSE.txt', 'META-INF/NOTICE', 'META-INF/NOTICE.txt']
     }
 }
+
+tasks.register('prepareOfficeRuntime', Exec) {
+    def windows = System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('windows')
+    def python = windows ? ['py', '-3'] : ['python3']
+    commandLine(python + [
+        rootProject.file('scripts/prepare_office.py').absolutePath,
+        '--build-dir', officeBuildDir.get().asFile.absolutePath,
+        '--output-dir', officeGeneratedDir.get().asFile.absolutePath,
+        '--abis', officeAbis
+    ])
+    inputs.file(rootProject.file('scripts/prepare_office.py'))
+    inputs.property('officeAbis', officeAbis)
+    outputs.dir(officeGeneratedDir)
+}
+
+tasks.named('preBuild').configure { dependsOn('prepareOfficeRuntime') }
 
 tasks.matching { it.name == 'validateSigningRelease' }.configureEach {
     doFirst {

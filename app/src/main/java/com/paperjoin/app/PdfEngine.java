@@ -18,6 +18,7 @@ import com.tom_roush.pdfbox.cos.COSDictionary;
 import com.tom_roush.pdfbox.cos.COSName;
 import com.tom_roush.pdfbox.cos.COSStream;
 import com.tom_roush.pdfbox.io.MemoryUsageSetting;
+import com.tom_roush.pdfbox.multipdf.PDFCloneUtility;
 import com.tom_roush.pdfbox.pdmodel.PDDocument;
 import com.tom_roush.pdfbox.pdmodel.PDPage;
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream;
@@ -49,7 +50,7 @@ import java.util.UUID;
 
 /** Local file processing. Call from a worker thread; returned bitmaps belong to the caller. */
 public final class PdfEngine {
-    private static final int MAX_PAGES = 500;
+    public static final int MAX_PAGES = 1000;
     private static final long MAX_FILE_BYTES = 250L * 1024 * 1024;
     private final Context context;
 
@@ -61,6 +62,12 @@ public final class PdfEngine {
     }
 
     public List<PageItem> importUri(Uri uri) throws Exception {
+        return importUri(uri, MAX_PAGES, null);
+    }
+
+    public List<PageItem> importUri(Uri uri, int remainingPages, Progress progress) throws Exception {
+        if (remainingPages < 1 || remainingPages > MAX_PAGES)
+            throw new IOException("每份合併文件最多支援 " + MAX_PAGES + " 頁，請先移除部分頁面。");
         File folder = directory("sources");
         File source = new File(folder, UUID.randomUUID().toString());
         List<PageItem> pages = new ArrayList<>();
@@ -82,15 +89,25 @@ public final class PdfEngine {
                 }
                 if (count == 0) throw new IOException("這個檔案是空的。");
             }
+            if (!isPdf(source) && OfficeConverter.supports(name)) {
+                String suffix = name.substring(name.lastIndexOf('.') + 1).toLowerCase(java.util.Locale.ROOT);
+                File officeSource = new File(folder, UUID.randomUUID() + "." + suffix);
+                if (!source.renameTo(officeSource)) throw new IOException("無法準備 Office 文件供離線轉換。");
+                source = officeSource;
+                File converted = new File(folder, UUID.randomUUID() + ".pdf");
+                new OfficeConverter(context).convert(source, name, converted);
+                source.delete();
+                source = converted;
+            }
             if (isPdf(source)) {
                 // Validate with the same parser used by export before accepting any pages.
                 try (PDDocument doc = loadPdf(source)) {
-                    if (doc.getNumberOfPages() < 1 || doc.getNumberOfPages() > MAX_PAGES)
-                        throw new IOException("PDF 必須包含 1 至 500 頁。");
+                    validatePageCount(doc.getNumberOfPages(), remainingPages);
                 }
                 try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY);
                      PdfRenderer renderer = new PdfRenderer(fd)) {
-                    if (renderer.getPageCount() > MAX_PAGES) throw new IOException("每個 PDF 最多支援 500 頁。");
+                    validatePageCount(renderer.getPageCount(), remainingPages);
+                    if (progress != null) progress.update(0, renderer.getPageCount());
                     for (int i = 0; i < renderer.getPageCount(); i++) {
                         if (Thread.currentThread().isInterrupted()) throw new IOException("已取消加入檔案。");
                         PageItem item = item(source, name, i, true);
@@ -102,9 +119,11 @@ public final class PdfEngine {
                             saveThumbnail(item, preview, thumbnails);
                         }
                         pages.add(item);
+                        if (progress != null) progress.update(i + 1, renderer.getPageCount());
                     }
                 }
             } else {
+                if (progress != null) progress.update(0, 1);
                 BitmapFactory.Options size = imageSize(source);
                 PageItem item = item(source, name, 0, false);
                 int orientation = orientation(source);
@@ -113,6 +132,7 @@ public final class PdfEngine {
                 item.height = swap ? size.outWidth : size.outHeight;
                 saveThumbnail(item, render(item, 360), thumbnails);
                 pages.add(item);
+                if (progress != null) progress.update(1, 1);
             }
             complete = true;
             return pages;
@@ -121,7 +141,7 @@ public final class PdfEngine {
         } catch (OutOfMemoryError e) {
             throw new IOException("檔案過大，記憶體不足；請選擇較小的檔案。", e);
         } catch (Exception e) {
-            throw readable(e, "無法加入檔案；請確認它是有效且未加密的 PDF、JPG、PNG 或 WebP。");
+            throw readable(e, "無法加入檔案；請確認它是有效且未加密的 PDF、圖片或支援的 Office 文件。");
         } finally {
             if (!complete) {
                 source.delete();
@@ -157,46 +177,67 @@ public final class PdfEngine {
 
     public File export(List<PageItem> pages, int compression, Progress progress) throws Exception {
         if (pages == null || pages.isEmpty()) throw new IOException("請先加入至少一頁。");
-        if (pages.size() > MAX_PAGES) throw new IOException("每次最多匯出 500 頁。");
+        if (pages.size() > MAX_PAGES) throw new IOException("每次最多匯出 " + MAX_PAGES + " 頁。");
         if (compression < 0 || compression > 2) throw new IOException("壓縮模式無效。");
         File exports = directory("exports");
         String id = "合併_" + System.currentTimeMillis() + "_" + UUID.randomUUID().toString().substring(0, 8);
         File temp = new File(exports, id + ".tmp");
         File result = new File(exports, id + ".pdf");
-        Map<String, PDDocument> sources = new LinkedHashMap<>();
-        Set<COSDictionary> resourcesSeen = Collections.newSetFromMap(new IdentityHashMap<>());
-        Map<COSStream, PDImageXObject> imagesSeen = new IdentityHashMap<>();
+        Map<String, List<Integer>> sources = new LinkedHashMap<>();
+        for (int i = 0; i < pages.size(); i++) {
+            PageItem item = pages.get(i);
+            if (item == null || item.sourcePath == null) throw new IOException("第 " + (i + 1) + " 頁缺少來源檔案。");
+            List<Integer> indices = sources.get(item.sourcePath);
+            if (indices == null) {
+                indices = new ArrayList<>();
+                sources.put(item.sourcePath, indices);
+            }
+            indices.add(i);
+        }
         boolean complete = false;
         try (PDDocument output = new PDDocument(memory())) {
             output.getDocumentInformation().setCreator("PaperJoin");
+            PDPage[] orderedPages = new PDPage[pages.size()];
+            int completed = 0;
             if (progress != null) progress.update(0, pages.size());
-            for (int i = 0; i < pages.size(); i++) {
-                if (Thread.currentThread().isInterrupted()) throw new IOException("已取消匯出。");
-                PageItem item = pages.get(i);
-                if (item == null || item.sourcePath == null) throw new IOException("第 " + (i + 1) + " 頁缺少來源檔案。");
-                int angle = rotation(item.rotation);
-                PDPage page;
-                if (item.isPdf) {
-                    PDDocument source = sources.get(item.sourcePath);
-                    if (source == null) {
-                        source = loadPdf(new File(item.sourcePath));
-                        sources.put(item.sourcePath, source);
+            // Own all streams in the output, so only one source PDF stays open at a time.
+            for (Map.Entry<String, List<Integer>> group : sources.entrySet()) {
+                boolean pdf = pages.get(group.getValue().get(0)).isPdf;
+                try (PDDocument source = pdf ? loadPdf(new File(group.getKey())) : null) {
+                    PDFCloneUtility cloner = new PDFCloneUtility(output);
+                    Set<COSDictionary> resourcesSeen = Collections.newSetFromMap(new IdentityHashMap<>());
+                    Map<COSStream, PDImageXObject> imagesSeen = new IdentityHashMap<>();
+                    for (int i : group.getValue()) {
+                        if (Thread.currentThread().isInterrupted()) throw new IOException("已取消匯出。");
+                        PageItem item = pages.get(i);
+                        if (item.isPdf != pdf) throw new IOException("來源檔案類型不一致，請重新加入檔案。");
+                        int angle = rotation(item.rotation);
+                        PDPage page;
+                        if (pdf) {
+                            if (item.sourcePage < 0 || item.sourcePage >= source.getNumberOfPages())
+                                throw new IOException("第 " + (i + 1) + " 頁的 PDF 頁碼無效。");
+                            PDPage original = source.getPage(item.sourcePage);
+                            validateSize(original.getCropBox().getWidth(), original.getCropBox().getHeight(), false);
+                            COSDictionary detached = new COSDictionary(original.getCOSObject());
+                            detached.removeItem(COSName.PARENT); // Do not copy the source page tree.
+                            page = new PDPage((COSDictionary) cloner.cloneForNewDocument(detached));
+                            page.setMediaBox(original.getMediaBox());
+                            page.setCropBox(original.getCropBox());
+                            PDResources resources = original.getResources();
+                            if (resources != null)
+                                page.setResources(new PDResources((COSDictionary) cloner.cloneForNewDocument(resources)));
+                            page.setRotation((original.getRotation() + angle) % 360);
+                            if (compression != 0) compressResources(output, page.getResources(), compression, resourcesSeen, imagesSeen, 0);
+                        } else {
+                            page = imagePage(output, new File(item.sourcePath), compression);
+                            page.setRotation(angle);
+                        }
+                        orderedPages[i] = page;
+                        if (progress != null) progress.update(++completed, pages.size());
                     }
-                    if (item.sourcePage < 0 || item.sourcePage >= source.getNumberOfPages())
-                        throw new IOException("第 " + (i + 1) + " 頁的 PDF 頁碼無效。");
-                    PDPage original = source.getPage(item.sourcePage);
-                    validateSize(original.getCropBox().getWidth(), original.getCropBox().getHeight(), false);
-                    page = output.importPage(original);
-                    page.setResources(original.getResources());
-                    page.setRotation((original.getRotation() + angle) % 360);
-                    if (compression != 0) compressResources(output, page.getResources(), compression, resourcesSeen, imagesSeen, 0);
-                } else {
-                    page = imagePage(output, new File(item.sourcePath), compression);
-                    page.setRotation(angle);
-                    output.addPage(page);
                 }
-                if (progress != null) progress.update(i + 1, pages.size());
             }
+            for (PDPage page : orderedPages) output.addPage(page);
             output.save(temp);
             if (temp.length() == 0 || !temp.renameTo(result)) throw new IOException("無法儲存 PDF，請確認儲存空間充足。");
             complete = true;
@@ -206,12 +247,16 @@ public final class PdfEngine {
         } catch (Exception e) {
             throw readable(e, "匯出失敗；請確認來源檔案完整，並檢查儲存空間。");
         } finally {
-            for (PDDocument source : sources.values()) {
-                try { source.close(); } catch (IOException ignored) { }
-            }
             temp.delete();
             if (!complete) result.delete();
         }
+    }
+
+    private static void validatePageCount(int count, int remainingPages) throws IOException {
+        if (count < 1 || count > MAX_PAGES)
+            throw new IOException("PDF 必須包含 1 至 " + MAX_PAGES + " 頁。");
+        if (count > remainingPages)
+            throw new IOException("這個 PDF 有 " + count + " 頁，目前還可加入 " + remainingPages + " 頁；合計上限為 " + MAX_PAGES + " 頁。");
     }
 
     private PDPage imagePage(PDDocument output, File file, int compression) throws IOException {

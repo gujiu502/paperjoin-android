@@ -14,13 +14,14 @@
 
 ## 功能
 
-- **批量加入**：多份 PDF 合併、PDF 混入照片、照片單獨合成 PDF。透過系統檔案選擇器多選 PDF、JPG、PNG、WebP，也能從其他 App 分享檔案進來。
+- **批量加入**：多份 PDF 合併、PDF 混入照片、照片單獨合成 PDF。也可匯入 DOC／DOCX、PPT／PPTX、XLS／XLSX、ODT／ODS／ODP、RTF、TXT、CSV；文件會在本機轉成 PDF 頁面後加入工作區，輸出一律為 PDF。
 - **逐頁預覽**：縮圖、全螢幕預覽、雙指縮放、雙點放大。
 - **手動旋轉**：單頁、選取頁面或全部頁面，每次順時針 90°。
 - **自動旋轉**：PDF 優先分析文字方向；掃描件與圖片使用內建中英文 OCR 判讀。文字太少、直排或方向不明時保持原樣，交由使用者檢查。
 - **拖拉排列與多選**：長按頁面拖拉；按住圖片約 1 秒且不移動即可選取，再點其他圖片累加／取消選取。頁面選單也能移到最前／最後，可選取後批量移除。
 - **PDF 壓縮**：原始品質、平衡壓縮、最小檔案。壓縮內嵌圖片，保留 PDF 的文字與向量。
 - **儲存與分享**：自訂檔名、選擇儲存位置、分享合併結果；工作區會在本機保存。
+- **自動更新**：每日檢查 GitHub 最新正式版本，也可手動檢查；下載後會驗證 SHA-256、套件名稱、版本與簽章，再由 Android 安裝程式請你確認。
 
 ## 使用
 
@@ -29,7 +30,7 @@
 3. 點縮圖放大檢查，長按拖拉排序；按住圖片約 1 秒不移動可進入多選，接著點其他圖片選取。提前拖動仍照常排序；未選取頁面時，工具列旋轉會套用全部頁面。
 4. 選擇壓縮模式及檔名，點「合併並儲存 PDF」。手機直向畫面從底部「匯出設定與壓縮」進入。
 
-文件在裝置內處理，App 沒有網路權限，不會上傳來源檔案，也不需要登入。
+來源檔案在裝置內匯入、轉檔及合併，不會上傳，也不需要登入。網路僅供查詢 GitHub 更新及下載新版 APK。
 
 曾安裝本專案 Debug 版的裝置，改裝正式版前需先匯出要保留的文件，再移除 Debug 版；兩種版本的簽章不同。
 
@@ -43,7 +44,7 @@
 
 壓縮效果依原稿而定；已經壓縮的 PDF 不保證再縮小。PDF 中帶透明遮罩、特殊色彩空間或超大點陣圖會保留，避免錯誤重編碼。圖片的 EXIF 方向及鏡像會正確套用。
 
-單一來源上限 250 MB、單一 PDF 最多 500 頁、每次匯出最多 500 頁。加密／密碼保護的 PDF 請先解密。合併以頁面內容為主，不保留原檔的數位簽章有效性、書籤結構或完整互動表單行為。
+單一來源上限 250 MB、每份 PDF 匯入及每次匯出最多 1,000 頁。Office 轉檔採 LibreOfficeKit，版面可能因字型差異與桌面版略有不同；密碼保護文件請先解除密碼。合併以頁面內容為主，不保留原檔的數位簽章有效性、書籤結構或完整互動表單行為。Office 引擎及其授權資訊見 [第三方元件說明](docs/THIRD_PARTY.md)。
 
 ## 本機建置
 
@@ -69,8 +70,8 @@ Debug APK：`app/build/outputs/apk/debug/app-debug.apk`。
 推送符合 `vMAJOR.MINOR.PATCH` 的標籤，即會自動檢查、建置、簽章及發布 GitHub Release，包含 APK 和 SHA-256 校驗檔。
 
 ```bash
-git tag v1.0.3
-git push origin v1.0.3
+git tag v1.1.0
+git push origin v1.1.0
 ```
 
 `versionName` 使用標籤版本，`versionCode = major × 1,000,000 + minor × 1,000 + patch`；每一段限制 0–999。後續發布請使用遞增版本。
@@ -87,12 +88,12 @@ keyPassword=YOUR_PASSWORD
 ```
 
 ```bash
-./gradlew assembleRelease -PversionName=1.0.2
+./gradlew assembleRelease -PversionName=1.1.0
 ```
 
 ## 驗證
 
-裝置測試涵蓋混合匯入、實際長按拖拉與頁序保存、靜止長按多選、拖動／放手／取消不誤選、旋轉、文字保留、實際圖片壓縮、PNG 透明度、8 種 EXIF 方向、損壞／加密檔案拒絕、中英文方向辨識及中斷寫入的備份恢復。
+裝置測試涵蓋 1,000 頁匯入／匯出與上限保護、多來源檔案處理及 Office 範例文件轉檔，另包括拖拉、1 秒靜止長按多選、旋轉、文字保留、圖片壓縮、損壞／加密檔案拒絕與匯出恢復。
 
 ```powershell
 .\build.ps1 -Task assembleDebug,assembleDebugAndroidTest
@@ -107,4 +108,4 @@ adb -s 127.0.0.1:5555 shell am instrument -w com.paperjoin.app.test/android.test
 
 ## 技術
 
-Java 原生 Android 介面、RecyclerView / ItemTouchHelper、系統 PdfRenderer、[PDFBox-Android](https://github.com/TomRoush/PdfBox-Android) 與 [ML Kit 文字辨識](https://developers.google.com/ml-kit/vision/text-recognition/v2/android)。
+Java 原生 Android 介面、RecyclerView / ItemTouchHelper、系統 PdfRenderer、[PDFBox-Android](https://github.com/TomRoush/PdfBox-Android)、[LibreOfficeKit](https://www.libreoffice.org/discover/libreoffice/) 與 [ML Kit 文字辨識](https://developers.google.com/ml-kit/vision/text-recognition/v2/android)。

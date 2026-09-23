@@ -6,5 +6,7 @@ local.properties
 output/
 *.jks
 *.keystore
+__pycache__/
+*.py[cod]
 
 .signing/
