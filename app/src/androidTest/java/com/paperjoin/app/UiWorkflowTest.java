@@ -19,6 +19,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.TextView;
 
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
@@ -65,6 +66,10 @@ public final class UiWorkflowTest extends InstrumentationTestCase {
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
             running[0] = activity;
             assertEquals(0, snapshot(activity).size());
+            if (context.getResources().getConfiguration().screenWidthDp < 720) {
+                assertFalse(awaitNode("匯出 PDF").isEnabled());
+                screenshot(context, "workspace-empty.png");
+            }
 
             ClipData batch = ClipData.newRawUri("PaperJoin sample documents", Uri.fromFile(pdf));
             batch.addItem(new ClipData.Item(Uri.fromFile(scan)));
@@ -182,7 +187,62 @@ public final class UiWorkflowTest extends InstrumentationTestCase {
             onMain(() -> assertFalse("A short image tap without selection opens preview",
                     activity.getWindow().getDecorView().hasWindowFocus()));
             screenshot(context, "preview.png");
-            getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK);
+            assertFalse("Previous is disabled at first page", awaitNode("上一頁").isEnabled());
+            clickNode("放大預覽");
+            awaitNode("125%");
+            screenshot(context, "preview-zoom.png");
+            clickNode("重設預覽縮放");
+            awaitNode("100%");
+            clickNode("下一頁");
+            awaitNode("第 2 頁 / 共 3 頁");
+            clickNode("下一頁");
+            assertFalse("Next is disabled at last page", awaitNode("下一頁").isEnabled());
+            clickNode("完成預覽");
+            assertWorkspaceFocused(activity);
+
+            if (context.getResources().getConfiguration().screenWidthDp < 720) {
+                clickNode("匯出 PDF");
+                awaitNode("匯出設定");
+                screenshot(context, "export-settings.png");
+            }
+            clickNode("PDF 壓縮：平衡壓縮");
+            screenshot(context, "compression-picker.png");
+            clickNode("最小檔案");
+            clickNode("確定");
+            awaitNode("PDF 壓縮：最小檔案");
+            awaitNode("檔案名稱");
+            java.lang.reflect.Field filename = MainActivity.class.getDeclaredField("fileName");
+            filename.setAccessible(true);
+            TextView name = (TextView) filename.get(activity);
+            onMain(() -> name.setText("PaperJoin-QA-" + SystemClock.elapsedRealtime()));
+            clickNode("合併並儲存 PDF");
+            AccessibilityNodeInfo systemSave = awaitNode("Save", "SAVE", "儲存");
+            assertTrue("Export hands off to the Android document destination picker",
+                    systemSave.getPackageName().toString().contains("documentsui"));
+            assertTrue(systemSave.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+            awaitNode("PDF 已儲存");
+            java.lang.reflect.Field file = MainActivity.class.getDeclaredField("pendingExport");
+            file.setAccessible(true);
+            try (PDDocument resultDoc = PDDocument.load((File) file.get(activity))) {
+                assertEquals("Exported PDF retains all three pages", 3, resultDoc.getNumberOfPages());
+            }
+            screenshot(context, "export-success.png");
+            clickNode("完成");
+            assertWorkspaceFocused(activity);
+            clickNode("頁面排序選項");
+            screenshot(context, "page-actions.png");
+            clickNode("移到最後");
+            assertOrder(context, activity, imported.get(1).id, imported.get(2).id, imported.get(0).id);
+            clickNode("選取第 1 頁");
+            clickNode("移除");
+            awaitNode("移除 1 頁？");
+            screenshot(context, "remove-confirm.png");
+            clickNode("取消");
+            assertWorkspaceFocused(activity);
+            assertEquals(3, snapshot(activity).size());
+            clickNode("移除");
+            clickNode("移除");
+            assertEquals(2, snapshot(activity).size());
         } finally {
             try {
                 if (running[0] != null) {
@@ -196,6 +256,42 @@ public final class UiWorkflowTest extends InstrumentationTestCase {
                 backup.delete(); // Keep recovery metadata if any restore step above fails.
             }
         }
+    }
+
+    private AccessibilityNodeInfo awaitNode(String... titles) {
+        long deadline = SystemClock.elapsedRealtime() + 15_000;
+        do {
+            getInstrumentation().waitForIdleSync();
+            AccessibilityNodeInfo root = getInstrumentation().getUiAutomation().getRootInActiveWindow();
+            if (root != null) {
+                for (String title : titles) {
+                    AccessibilityNodeInfo hit = node(root, title);
+                    if (hit != null) return hit;
+                }
+            }
+            SystemClock.sleep(100);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new AssertionError("Visible control not found: " + Arrays.toString(titles));
+    }
+
+    private AccessibilityNodeInfo node(AccessibilityNodeInfo root, String title) {
+        if (root.isVisibleToUser() && (title.contentEquals(root.getText() == null ? "" : root.getText()) ||
+                title.contentEquals(root.getContentDescription() == null ? "" : root.getContentDescription())))
+            return root;
+        for (int i = 0; i < root.getChildCount(); i++) {
+            AccessibilityNodeInfo child = root.getChild(i);
+            if (child == null) continue;
+            AccessibilityNodeInfo hit = node(child, title);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
+    private void clickNode(String title) {
+        AccessibilityNodeInfo hit = awaitNode(title);
+        assertTrue("Can activate " + title, hit.isEnabled());
+        assertTrue("Click connected for " + title, hit.performAction(AccessibilityNodeInfo.ACTION_CLICK));
+        getInstrumentation().waitForIdleSync();
     }
 
     private void onMain(Runnable action) {
@@ -221,6 +317,7 @@ public final class UiWorkflowTest extends InstrumentationTestCase {
 
     private void screenshot(Context context, String name) throws Exception {
         getInstrumentation().waitForIdleSync();
+        SystemClock.sleep(320); // Finish the dialog/keyboard transition before taking evidence.
         File folder = context.getExternalFilesDir("qa");
         assertNotNull("External app screenshot directory is available", folder);
         assertTrue(folder.isDirectory() || folder.mkdirs());
@@ -262,14 +359,20 @@ public final class UiWorkflowTest extends InstrumentationTestCase {
                 assertTrue("Page checkbox is available", check instanceof TextView);
                 boolean expected = false;
                 for (int selected : selectedPages) if (selected == page) expected = true;
-                assertEquals("Selected page " + page, expected, "✓".contentEquals(((TextView) check).getText()));
+                assertEquals("Selected page " + page, expected, check.isSelected());
             }
         });
     }
 
     private void assertWorkspaceFocused(MainActivity activity) {
-        onMain(() -> assertTrue("Selection must not open the preview dialog",
-                activity.getWindow().getDecorView().hasWindowFocus()));
+        long deadline = SystemClock.elapsedRealtime() + 2_000;
+        boolean[] focused = new boolean[1];
+        do {
+            onMain(() -> focused[0] = activity.getWindow().getDecorView().hasWindowFocus());
+            if (focused[0]) return;
+            SystemClock.sleep(60);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        fail("Workspace did not regain focus");
     }
 
     private void dragFirstTwo(MainActivity activity, boolean fromImage) {

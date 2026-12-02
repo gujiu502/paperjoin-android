@@ -7,7 +7,7 @@ def signingFile = rootProject.file('.signing/signing.properties')
 if (signingFile.exists()) signingFile.withInputStream { signing.load(it) }
 def signingValue = { env, key -> System.getenv(env) ?: signing.getProperty(key) }
 def releaseKey = signingValue('ANDROID_KEYSTORE_PATH', 'storeFile')
-def appVersion = providers.gradleProperty('versionName').getOrElse('1.1.0')
+def appVersion = providers.gradleProperty('versionName').getOrElse('1.2.0')
 def versionParts = appVersion.tokenize('.').collect { it.toInteger() }
 if (versionParts.size() != 3 || versionParts.any { it < 0 || it > 999 })
     throw new GradleException('versionName must be MAJOR.MINOR.PATCH with each value between 0 and 999.')

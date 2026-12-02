@@ -6,6 +6,7 @@ import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.ColorStateList;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
@@ -15,6 +16,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.Toast;
 import androidx.core.content.FileProvider;
 import org.json.JSONArray;
@@ -122,7 +125,7 @@ public final class AppUpdater implements AutoCloseable {
         Activity owner = owner();
         if (owner == null || !resumed || dialog != null || offered == null) return;
         Release release = offered;
-        dialog = new AlertDialog.Builder(owner).setTitle("發現新版本 " + release.version)
+        dialog = PaperUi.dialog(owner, "發現新版本 " + release.version, R.drawable.pj_save, false)
                 .setMessage(String.format(Locale.TAIWAN,
                         "下載大小 %.1f MB。下載並驗證完成後，會開啟 Android 安裝畫面，由你確認更新。", release.size / 1048576.0))
                 .setPositiveButton("下載更新", (d, which) -> {
@@ -132,7 +135,7 @@ public final class AppUpdater implements AutoCloseable {
                 })
                 .setNegativeButton("稍後", (d, which) -> { offered = null; dismissDialog(); })
                 .setOnCancelListener(d -> { offered = null; dismissDialog(); }).create();
-        dialog.show();
+        PaperUi.show(dialog);
     }
 
     private void download(Release release) {
@@ -176,22 +179,32 @@ public final class AppUpdater implements AutoCloseable {
     private void showDownload() {
         Activity owner = owner();
         if (owner == null || !resumed || dialog != null) return;
-        dialog = new AlertDialog.Builder(owner).setTitle("下載更新")
-                .setMessage("正在下載及驗證更新檔案…")
+        LinearLayout content = new LinearLayout(owner);
+        content.setOrientation(LinearLayout.VERTICAL);
+        int pad = PaperUi.dp(owner, 22);
+        content.setPadding(pad, PaperUi.dp(owner, 10), pad, PaperUi.dp(owner, 12));
+        ProgressBar progress = new ProgressBar(owner, null, android.R.attr.progressBarStyleHorizontal);
+        progress.setIndeterminate(true);
+        progress.setIndeterminateTintList(ColorStateList.valueOf(PaperUi.TEAL));
+        progress.setContentDescription("下載及驗證中");
+        content.addView(progress, new LinearLayout.LayoutParams(-1, PaperUi.dp(owner, 12)));
+        content.addView(PaperUi.label(owner, "正在下載及驗證更新檔案…", 14, PaperUi.MUTED, false));
+        dialog = PaperUi.dialog(owner, "下載更新", R.drawable.pj_save, false)
+                .setView(content)
                 .setCancelable(false).setNegativeButton("取消", (d, which) -> {
                     cancelled = true;
                     HttpURLConnection active = connection;
                     if (active != null) active.disconnect();
                     dismissDialog();
                 }).create();
-        dialog.show();
+        PaperUi.show(dialog);
     }
 
     private void installVerified() {
         Activity owner = owner();
         if (owner == null || !resumed || busy || pendingInstall == null) return;
         if (!canInstall()) {
-            dialog = new AlertDialog.Builder(owner).setTitle("允許安裝更新")
+            dialog = PaperUi.dialog(owner, "允許安裝更新", R.drawable.pj_lock, false)
                     .setMessage("請在下一個系統畫面允許合頁 PDF 安裝應用程式，返回後會繼續安裝確認。")
                     .setPositiveButton("開啟設定", (d, which) -> {
                         dismissDialog();
@@ -207,7 +220,7 @@ public final class AppUpdater implements AutoCloseable {
                     })
                     .setNegativeButton("取消", (d, which) -> { pendingInstall = null; dismissDialog(); })
                     .setOnCancelListener(d -> { pendingInstall = null; dismissDialog(); }).create();
-            dialog.show();
+            PaperUi.show(dialog);
             return;
         }
         busy = true;

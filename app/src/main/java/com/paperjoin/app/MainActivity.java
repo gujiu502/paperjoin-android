@@ -34,7 +34,6 @@ import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
-import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -60,10 +59,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public final class MainActivity extends Activity {
-    private static final int BG = Color.rgb(15, 16, 20), PANEL = Color.rgb(23, 25, 31),
-        SURFACE = Color.rgb(31, 33, 42), LINE = Color.rgb(49, 52, 64),
-        INK = Color.rgb(247, 248, 250), MUTED = Color.rgb(164, 170, 185),
-        ACCENT = Color.rgb(94, 106, 210), SOFT = Color.rgb(177, 185, 255);
+    private static final int BG = PaperUi.CANVAS, PANEL = PaperUi.PAPER, SURFACE = PaperUi.SURFACE,
+        LINE = PaperUi.LINE, INK = PaperUi.INK, MUTED = PaperUi.MUTED, ACCENT = PaperUi.TEAL;
+    private static final String[] COMPRESSION_TITLES = {"原始品質", "平衡壓縮", "最小檔案"};
     private static final int PICK = 10, SAVE = 11;
     private static final long MULTI_SELECT_HOLD_MS = 1000;
     final ArrayList<PageItem> pages = new ArrayList<>();
@@ -81,7 +79,9 @@ public final class MainActivity extends Activity {
     private LinearLayout root, content;
     private View empty, progressArea;
     private TextView count, selectionLabel, progressText, summary, lastExport;
-    private Button selectButton, rotateButton, autoButton, deleteButton, exportButton, shareButton;
+    private Button selectButton, rotateButton, autoButton, deleteButton, exportButton, shareButton, exportSettingsButton;
+    private Dialog settingsDialog;
+    private boolean wideLayout;
     private final ArrayList<View> controls = new ArrayList<>();
     private EditText fileName;
     private int compression = 1;
@@ -190,8 +190,15 @@ public final class MainActivity extends Activity {
 
     @Override public void onConfigurationChanged(Configuration config) {
         super.onConfigurationChanged(config);
+        boolean reopenExport = settingsDialog != null;
         rememberName();
+        if (settingsDialog != null) {
+            Dialog old = settingsDialog;
+            settingsDialog = null;
+            old.dismiss();
+        }
         buildUi();
+        if (reopenExport && !wideLayout && !busy && !pages.isEmpty()) showSettings();
     }
 
     @Override protected void onDestroy() {
@@ -220,34 +227,43 @@ public final class MainActivity extends Activity {
         cancelImageHold();
         controls.clear();
         fileName = null;
-        exportButton = null;
-        shareButton = null;
-        summary = null;
-        lastExport = null;
+        exportButton = shareButton = exportSettingsButton = null;
+        summary = lastExport = null;
+        int screen = getResources().getConfiguration().screenWidthDp;
+        wideLayout = screen >= 720;
+        int inset = wideLayout ? 20 : 16;
         root = column();
         root.setBackgroundColor(BG);
         root.setOnApplyWindowInsetsListener((view, insets) -> {
-            view.setPadding(dp(20) + insets.getSystemWindowInsetLeft(), dp(10) + insets.getSystemWindowInsetTop(),
-                dp(20) + insets.getSystemWindowInsetRight(), dp(12) + insets.getSystemWindowInsetBottom());
+            view.setPadding(dp(inset) + insets.getSystemWindowInsetLeft(), dp(7) + insets.getSystemWindowInsetTop(),
+                dp(inset) + insets.getSystemWindowInsetRight(), dp(10) + insets.getSystemWindowInsetBottom());
             return insets.consumeSystemWindowInsets();
         });
-        root.setPadding(dp(20), dp(10), dp(20), dp(12));
+        root.setPadding(dp(inset), dp(7), dp(inset), dp(10));
         setContentView(root);
 
         LinearLayout header = row();
         ImageView mark = new ImageView(this);
-        mark.setImageResource(com.paperjoin.app.R.drawable.ic_launcher);
-        header.addView(mark, lp(40, 40));
+        mark.setImageResource(R.drawable.ic_launcher);
+        mark.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        header.addView(mark, lp(41, 41));
         LinearLayout brand = column();
-        brand.setPadding(dp(10), 0, 0, 0);
-        brand.addView(label("合頁", 23, INK, true));
-        brand.addView(label("PAPERJOIN  /  本機文件處理", 10, MUTED, false));
-        header.addView(brand, new LinearLayout.LayoutParams(0, dp(48), 1));
-        Button update = button("檢查更新", false, v -> updater.checkManually());
-        controls.add(update);
-        header.addView(update, lp(88, 44));
+        brand.setGravity(Gravity.CENTER_VERTICAL);
+        brand.setPadding(dp(9), 0, 0, 0);
+        brand.addView(label("PaperJoin 合頁", 19, INK, true));
+        brand.addView(label("本機文件處理", 11, MUTED, false));
+        header.addView(brand, new LinearLayout.LayoutParams(0, dp(52), 1));
+        Button add = iconButton(R.drawable.pj_add, "加入檔案", v -> pickFiles());
+        controls.add(add);
+        header.addView(add, lp(48, 48));
+        Button more = iconButton(R.drawable.pj_more, "更多選項", this::showMore);
+        controls.add(more);
+        header.addView(more, lp(48, 48));
         root.addView(header);
-        root.addView(space(8));
+        View divider = new View(this);
+        divider.setBackgroundColor(LINE);
+        root.addView(divider, lp(-1, 1));
+        root.addView(space(10));
 
         content = row();
         content.setGravity(Gravity.TOP);
@@ -255,45 +271,32 @@ public final class MainActivity extends Activity {
         LinearLayout workspace = column();
         content.addView(workspace, new LinearLayout.LayoutParams(0, -1, 1));
 
-        LinearLayout titleRow = row();
-        titleRow.addView(label("你的文件，一次整理好。", 20, INK, true), new LinearLayout.LayoutParams(0, -2, 1));
-        Button add = button("＋ 加入檔案", true, v -> pickFiles());
-        controls.add(add);
-        titleRow.addView(add, lp(116, 44));
-        workspace.addView(titleRow);
-        count = label("", 12, MUTED, false);
-        count.setPadding(0, dp(6), 0, dp(8));
-        workspace.addView(count);
-
-        HorizontalScrollView toolbarScroll = new HorizontalScrollView(this);
-        toolbarScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout toolbar = row();
-        selectButton = tool("全選", v -> toggleSelect());
-        rotateButton = tool("↻ 旋轉", v -> rotateTargets());
-        autoButton = tool("✧ 自動旋轉", v -> autoRotate());
-        deleteButton = tool("移除", v -> deleteSelected());
-        toolbar.addView(selectButton, lp(64, 44));
-        toolbar.addView(gap(6));
-        toolbar.addView(rotateButton, lp(84, 44));
-        toolbar.addView(gap(6));
-        toolbar.addView(autoButton, lp(108, 44));
-        toolbar.addView(gap(6));
-        toolbar.addView(deleteButton, lp(64, 44));
-        toolbarScroll.addView(toolbar);
-        workspace.addView(toolbarScroll);
+        toolbar.setPadding(dp(4), dp(2), dp(4), dp(2));
+        toolbar.setBackground(shape(PANEL, 13, LINE));
+        selectButton = toolbarButton("全選", R.drawable.pj_box, v -> toggleSelect());
+        rotateButton = toolbarButton("旋轉", R.drawable.pj_rotate, v -> rotateTargets());
+        autoButton = toolbarButton("自動旋轉", R.drawable.pj_spark, v -> autoRotate());
+        deleteButton = toolbarButton("移除", R.drawable.pj_trash, v -> deleteSelected());
+        for (Button b : new Button[]{selectButton, rotateButton, autoButton, deleteButton})
+            toolbar.addView(b, new LinearLayout.LayoutParams(0, dp(54), 1));
+        workspace.addView(toolbar);
+        workspace.addView(space(8));
+        count = label("", 13, INK, true);
+        count.setPadding(dp(2), dp(3), dp(2), dp(5));
+        workspace.addView(count);
         selectionLabel = label("", 11, MUTED, false);
-        selectionLabel.setPadding(0, dp(6), 0, dp(6));
+        selectionLabel.setPadding(dp(8), dp(7), dp(8), dp(7));
         workspace.addView(selectionLabel);
+        workspace.addView(space(6));
 
         FrameLayout pageArea = new FrameLayout(this);
         workspace.addView(pageArea, new LinearLayout.LayoutParams(-1, 0, 1));
         grid = new RecyclerView(this);
         grid.setClipToPadding(false);
-        grid.setPadding(0, 0, 0, dp(8));
-        int screen = getResources().getConfiguration().screenWidthDp;
-        boolean wide = screen >= 720;
-        int available = screen - 40 - (wide ? 256 : 0);
-        grid.setLayoutManager(new GridLayoutManager(this, Math.max(2, available / 174)));
+        grid.setPadding(0, 0, 0, dp(6));
+        int available = screen - inset * 2 - (wideLayout ? 278 : 0);
+        grid.setLayoutManager(new GridLayoutManager(this, Math.max(2, available / 168)));
         adapter = new PagesAdapter();
         grid.setAdapter(adapter);
         touchHelper = new ItemTouchHelper(new ItemTouchHelper.SimpleCallback(
@@ -308,12 +311,12 @@ public final class MainActivity extends Activity {
                 pages.add(b, pages.remove(a));
                 adapter.notifyItemMoved(a, b);
                 pendingExport = null;
+                exportDetail = "";
                 return true;
             }
             @Override public void onSwiped(RecyclerView.ViewHolder vh, int direction) {}
             @Override public void clearView(RecyclerView rv, RecyclerView.ViewHolder vh) {
                 super.clearView(rv, vh);
-                // Cancellation may detach the dragged card during a layout pass.
                 rv.post(() -> rv.getAdapter().notifyDataSetChanged());
                 persist();
             }
@@ -323,121 +326,195 @@ public final class MainActivity extends Activity {
 
         LinearLayout emptyBox = column();
         emptyBox.setGravity(Gravity.CENTER);
-        emptyBox.setPadding(dp(16), dp(12), dp(16), dp(12));
-        emptyBox.setBackground(shape(PANEL, 12, LINE));
-        TextView paper = label("▤  ＋  ▧", 38, SOFT, false);
-        paper.setGravity(Gravity.CENTER);
-        emptyBox.addView(paper);
-        TextView emptyTitle = label("把零散的頁面，合成一份。", 17, INK, true);
+        emptyBox.setPadding(dp(12), dp(8), dp(12), dp(8));
+        GradientDrawable outline = shape(PANEL, 16, Color.TRANSPARENT);
+        outline.setStroke(dp(1), LINE, dp(4), dp(5));
+        emptyBox.setBackground(outline);
+        ImageView paper = new ImageView(this);
+        paper.setImageDrawable(PaperUi.icon(this, R.drawable.pj_paper_add, ACCENT, 82));
+        paper.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        emptyBox.addView(paper, lp(82, 82));
+        TextView emptyTitle = label("加入檔案", 23, INK, true);
         emptyTitle.setGravity(Gravity.CENTER);
-        emptyTitle.setPadding(0, dp(12), 0, dp(8));
+        emptyBox.addView(space(10));
         emptyBox.addView(emptyTitle);
-        TextView emptySub = label("加入 PDF、圖片或 Office 文件\nWord、PowerPoint、Excel 皆轉為 PDF", 12, MUTED, false);
+        TextView emptySub = label("從裝置選擇 PDF、圖片或 Office 文件\n整理頁面順序，再合併匯出。", 13, MUTED, false);
         emptySub.setGravity(Gravity.CENTER);
         emptySub.setLineSpacing(dp(4), 1);
+        emptyBox.addView(space(8));
         emptyBox.addView(emptySub);
+        emptyBox.addView(space(15));
+        Button emptyAdd = button("加入檔案", false, v -> pickFiles());
+        PaperUi.captionIcon(emptyAdd, R.drawable.pj_add, ACCENT, false);
+        emptyBox.addView(emptyAdd, lp(118, 48));
+        controls.add(emptyAdd);
         empty = emptyBox;
         pageArea.addView(emptyBox, new FrameLayout.LayoutParams(-1, -1));
 
-        if (wide) {
-            content.addView(gap(20));
+        LinearLayout progress = row();
+        progress.setPadding(dp(12), dp(7), dp(12), dp(7));
+        progress.setBackground(shape(PANEL, 17, ACCENT));
+        ProgressBar spinner = new ProgressBar(this);
+        spinner.setIndeterminateTintList(ColorStateList.valueOf(ACCENT));
+        progress.addView(spinner, lp(22, 22));
+        progressText = label(status, 13, INK, true);
+        progressText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        progressText.setPadding(dp(9), 0, 0, 0);
+        progress.addView(progressText, lp(-2, -2));
+        progressArea = progress;
+        FrameLayout.LayoutParams progressParams = new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER);
+        progressParams.leftMargin = progressParams.rightMargin = dp(14);
+        pageArea.addView(progress, progressParams);
+
+        if (wideLayout) {
+            content.addView(gap(16));
+            View sidebarDivider = new View(this);
+            sidebarDivider.setBackgroundColor(LINE);
+            content.addView(sidebarDivider, lp(1, -1));
+            content.addView(gap(12));
             LinearLayout sidebar = column();
             ScrollView settingsScroll = new ScrollView(this);
             settingsScroll.setFillViewport(true);
-            LinearLayout settings = settingsPanel();
+            settingsScroll.setVerticalScrollBarEnabled(false);
+            LinearLayout settings = settingsPanel(false);
             settings.removeView(exportButton);
             settings.removeView(shareButton);
             settings.removeView(lastExport);
             settingsScroll.addView(settings);
             sidebar.addView(settingsScroll, new LinearLayout.LayoutParams(-1, 0, 1));
-            sidebar.addView(space(10));
+            sidebar.addView(space(8));
             sidebar.addView(exportButton, lp(-1, 48));
             sidebar.addView(space(6));
-            sidebar.addView(shareButton, lp(-1, 44));
+            sidebar.addView(shareButton, lp(-1, 48));
             sidebar.addView(lastExport);
-            content.addView(sidebar, lp(236, -1));
-        } else {
-            Button settings = button("匯出設定與壓縮  →", true, v -> showSettings());
-            controls.add(settings);
-            root.addView(space(8));
-            root.addView(settings, lp(-1, 48));
-        }
+            content.addView(sidebar, lp(248, -1));
 
-        LinearLayout progress = row();
-        progress.setPadding(0, dp(8), 0, 0);
-        ProgressBar spinner = new ProgressBar(this);
-        spinner.setIndeterminateTintList(ColorStateList.valueOf(SOFT));
-        progress.addView(spinner, lp(20, 20));
-        progressText = label(status, 12, MUTED, false);
-        progressText.setPadding(dp(8), 0, 0, 0);
-        progress.addView(progressText, new LinearLayout.LayoutParams(0, -2, 1));
-        progressArea = progress;
-        root.addView(progress);
+        } else {
+            exportSettingsButton = button("匯出 PDF", true, v -> showSettings());
+            PaperUi.captionIcon(exportSettingsButton, R.drawable.pj_save, Color.WHITE, false);
+            root.addView(space(8));
+            root.addView(exportSettingsButton, lp(-1, 50));
+        }
         refresh();
     }
 
-    private LinearLayout settingsPanel() {
+    private void showMore(View anchor) {
+        android.widget.PopupMenu menu = new android.widget.PopupMenu(this, anchor);
+        menu.getMenu().add("檢查更新").setOnMenuItemClickListener(item -> {
+            updater.checkManually();
+            return true;
+        });
+        menu.show();
+    }
+
+    private LinearLayout settingsPanel(boolean docked) {
         LinearLayout panel = column();
-        panel.setPadding(dp(16), dp(16), dp(16), dp(16));
-        panel.setBackground(shape(PANEL, 12, LINE));
-        panel.addView(label("準備匯出", 17, INK, true));
-        summary = label("", 12, MUTED, false);
-        summary.setPadding(0, dp(6), 0, dp(16));
+        panel.setPadding(dp(16), dp(14), dp(16), dp(14));
+        panel.setBackground(shape(PANEL, 16, LINE));
+        if (docked) {
+            View handle = new View(this);
+            handle.setBackground(shape(LINE, 3, Color.TRANSPARENT));
+            LinearLayout.LayoutParams hp = lp(32, 4);
+            hp.gravity = Gravity.CENTER_HORIZONTAL;
+            panel.addView(handle, hp);
+            panel.addView(space(5));
+        }
+        LinearLayout heading = row();
+        heading.addView(label(docked ? "匯出設定" : "準備匯出", 20, INK, true),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        if (docked) heading.addView(iconButton(R.drawable.pj_close, "關閉匯出設定", v -> settingsDialog.dismiss()), lp(48, 48));
+        panel.addView(heading);
+        summary = label("", 13, MUTED, false);
+        summary.setPadding(0, dp(5), 0, dp(16));
         panel.addView(summary);
-        panel.addView(label("檔案名稱", 11, MUTED, false));
+        panel.addView(label("檔案名稱", 13, INK, true));
         fileName = new EditText(this);
         fileName.setSingleLine(true);
-        fileName.setTextSize(13);
+        fileName.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        fileName.setTextSize(14);
         fileName.setTextColor(INK);
         fileName.setHintTextColor(MUTED);
         fileName.setHint("合頁文件");
+        fileName.setContentDescription("檔案名稱");
         fileName.setText(outputName);
         fileName.setPadding(dp(10), 0, dp(10), 0);
         fileName.setBackground(shape(BG, 8, LINE));
         fileName.setSelectAllOnFocus(true);
-        LinearLayout.LayoutParams nameParams = lp(-1, 44);
+        LinearLayout.LayoutParams nameParams = lp(-1, 48);
         nameParams.topMargin = dp(6);
         panel.addView(fileName, nameParams);
         controls.add(fileName);
-        panel.addView(space(16));
-        panel.addView(label("PDF 壓縮", 11, MUTED, false));
-        panel.addView(space(8));
-        String[] titles = {"原始品質", "平衡壓縮", "最小檔案"};
-        Button modeButton = button(titles[compression] + "  ⌄", false, null);
-        modeButton.setTextColor(SOFT);
-        modeButton.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("PDF 壓縮")
-            .setSingleChoiceItems(titles, compression, (dialog, mode) -> {
-                compression = mode;
-                pendingExport = null;
-                modeButton.setText(titles[mode] + "  ⌄");
-                dialog.dismiss();
-            }).setNegativeButton("取消", null).show());
+        panel.addView(space(15));
+        panel.addView(label("PDF 壓縮", 13, INK, true));
+        panel.addView(space(6));
+        Button modeButton = button(COMPRESSION_TITLES[compression], false, null);
+        PaperUi.captionIcon(modeButton, R.drawable.pj_down, ACCENT, false);
+        modeButton.setTag("compression");
+        modeButton.setContentDescription("PDF 壓縮：" + COMPRESSION_TITLES[compression]);
+        modeButton.setOnClickListener(v -> {
+            int[] choice = {compression};
+            PaperUi.show(PaperUi.dialog(this, "選擇 PDF 壓縮", R.drawable.pj_paper, false)
+                .setSingleChoiceItems(COMPRESSION_TITLES, compression, (dialog, mode) -> choice[0] = mode)
+                .setNegativeButton("取消", null).setPositiveButton("確定", (dialog, which) -> {
+                    if (compression != choice[0]) {
+                        compression = choice[0];
+                        pendingExport = null;
+                        exportDetail = "";
+                    }
+                    modeButton.setText(COMPRESSION_TITLES[compression]);
+                    modeButton.setContentDescription("PDF 壓縮：" + COMPRESSION_TITLES[compression]);
+                    refresh();
+                }));
+        });
         controls.add(modeButton);
-        panel.addView(modeButton, lp(-1, 44));
-        TextView note = label("文字保持清晰、可選取。壓縮效果依來源圖片而定。", 10, MUTED, false);
-        note.setLineSpacing(dp(2), 1);
-        note.setPadding(0, dp(4), 0, dp(12));
+        panel.addView(modeButton, lp(-1, 48));
+        TextView note = label("文字保持清晰、可選取。壓縮效果依來源圖片而定。", 11, MUTED, false);
+        note.setPadding(0, dp(7), 0, dp(13));
         panel.addView(note);
-        exportButton = button("合併並儲存 PDF  ↓", true, v -> export(false));
+        exportButton = button("合併並儲存 PDF", true, v -> export(false));
+        PaperUi.captionIcon(exportButton, R.drawable.pj_save, Color.WHITE, false);
         panel.addView(exportButton, lp(-1, 48));
         panel.addView(space(8));
         shareButton = button("合併並分享", false, v -> export(true));
-        panel.addView(shareButton, lp(-1, 44));
-        lastExport = label(exportDetail, 11, SOFT, false);
-        lastExport.setPadding(0, dp(10), 0, 0);
+        PaperUi.captionIcon(shareButton, R.drawable.pj_share, ACCENT, false);
+        panel.addView(shareButton, lp(-1, 48));
+        lastExport = label(exportDetail, 12, ACCENT, false);
+        lastExport.setPadding(0, dp(6), 0, 0);
         panel.addView(lastExport);
         return panel;
     }
 
     private void showSettings() {
+        if (pages.isEmpty() || busy || settingsDialog != null) return;
         Dialog dialog = new Dialog(this);
-        dialog.setTitle("匯出 PDF");
+        settingsDialog = dialog;
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         ScrollView scroll = new ScrollView(this);
-        scroll.addView(settingsPanel());
+        scroll.setFillViewport(true);
+        scroll.addView(settingsPanel(true));
         dialog.setContentView(scroll);
-        dialog.setOnDismissListener(d -> { rememberName(); refresh(); });
+        dialog.setOnDismissListener(d -> {
+            if (settingsDialog != dialog) return;
+            rememberName();
+            controls.remove(fileName);
+            if (scroll.getChildCount() > 0) {
+                View optionButton = scroll.getChildAt(0).findViewWithTag("compression");
+                if (optionButton != null) controls.remove(optionButton);
+            }
+            fileName = null;
+            exportButton = shareButton = null;
+            summary = lastExport = null;
+            settingsDialog = null;
+            refresh();
+        });
         dialog.show();
-        dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels - dp(24), dp(400)), -2);
+        Window window = dialog.getWindow();
+        window.setBackgroundDrawableResource(android.R.color.transparent);
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE | WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        window.setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        window.setLayout(Math.min(getResources().getDisplayMetrics().widthPixels - dp(16), dp(460)), -2);
+        scroll.setFocusableInTouchMode(true);
+        scroll.requestFocus();
         refresh();
     }
 
@@ -512,9 +589,9 @@ public final class MainActivity extends Activity {
                 pages.addAll(added);
                 changed();
                 setBusy(false, "");
-                if (!errors.isEmpty()) new AlertDialog.Builder(this).setTitle("部分檔案未加入")
+                if (!errors.isEmpty()) PaperUi.show(PaperUi.dialog(this, added.isEmpty() ? "無法加入檔案" : "部分檔案未加入", R.drawable.pj_warn, true)
                     .setMessage("已加入 " + added.size() + " 頁。\n\n" + TextUtils.join("\n", errors))
-                    .setPositiveButton("知道了", null).show();
+                    .setPositiveButton("知道了", null));
                 else toast("已加入 " + added.size() + " 頁");
             });
         });
@@ -541,14 +618,14 @@ public final class MainActivity extends Activity {
     private void deleteSelected() {
         int size = selected.size();
         if (size == 0) return;
-        new AlertDialog.Builder(this).setTitle("移除 " + size + " 頁？")
+        PaperUi.show(PaperUi.dialog(this, "移除 " + size + " 頁？", R.drawable.pj_trash, true)
             .setMessage("只會從目前工作區移除，來源檔案仍會保留。")
             .setNegativeButton("取消", null).setPositiveButton("移除", (d, w) -> {
                 for (int i = pages.size() - 1; i >= 0; i--)
                     if (selected.contains(pages.get(i).id)) pages.remove(i);
                 selected.clear();
                 changed();
-            }).show();
+            }));
     }
 
     private void autoRotate() {
@@ -583,8 +660,8 @@ public final class MainActivity extends Activity {
                 String detail = "已轉正 " + done + " 頁。";
                 if (skipped > 0) detail += "\n" + skipped + " 頁文字不足或方向不明，保留原方向。";
                 if (!errors.isEmpty()) detail += "\n\n" + errors.get(0);
-                new AlertDialog.Builder(this).setTitle("自動旋轉完成").setMessage(detail)
-                    .setPositiveButton("檢查預覽", null).show();
+                PaperUi.show(PaperUi.dialog(this, "自動旋轉完成", R.drawable.pj_done, false).setMessage(detail)
+                    .setPositiveButton("知道了", null));
             });
         });
     }
@@ -592,6 +669,7 @@ public final class MainActivity extends Activity {
     private void export(boolean share) {
         if (busy || pages.isEmpty()) return;
         rememberName();
+        if (settingsDialog != null) settingsDialog.dismiss();
         List<PageItem> snapshot = new ArrayList<>();
         for (PageItem p : pages) snapshot.add(p.copy());
         final int mode = compression;
@@ -642,23 +720,23 @@ public final class MainActivity extends Activity {
             } catch (Exception e) {
                 ui(() -> {
                     setBusy(false, "");
-                    new AlertDialog.Builder(this).setTitle("儲存未完成")
+                    PaperUi.show(PaperUi.dialog(this, "儲存未完成", R.drawable.pj_warn, true)
                         .setMessage(message(e) + "\n完整 PDF 仍保留在 App 內，可重選位置儲存；目標位置可能留下未完成的檔案。")
-                        .setNegativeButton("稍後", null).setPositiveButton("重選位置", (d, w) -> chooseDestination()).show();
+                        .setNegativeButton("稍後", null).setPositiveButton("重選位置", (d, w) -> chooseDestination()));
                 });
                 return;
             }
             ui(() -> {
                 exportDetail = "已儲存 · " + size(prepared.length());
                 setBusy(false, "");
-                new AlertDialog.Builder(this).setTitle("PDF 已儲存")
+                PaperUi.show(PaperUi.dialog(this, "PDF 已儲存", R.drawable.pj_done, false)
                     .setMessage(safeName() + "\n" + pages.size() + " 頁 · " + size(prepared.length()))
                     .setNegativeButton("完成", null).setNeutralButton("分享", (d, w) -> shareExport(prepared))
                     .setPositiveButton("開啟", (d, w) -> {
                         try { startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(destination, "application/pdf")
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)); }
                         catch (Exception e) { toast("裝置沒有 PDF 閱讀器，仍可在檔案中找到匯出的 PDF"); }
-                    }).show();
+                    }));
             });
         });
     }
@@ -705,7 +783,12 @@ public final class MainActivity extends Activity {
             pages.size() + " 頁  ·  " + files.size() + " 個來源  ·  " + size(bytes));
         selectionLabel.setText(selected.isEmpty() ? "長按拖拉排序 · 按住圖片 1 秒多選 · 點圖放大" :
             "已選 " + selected.size() + " 頁 · 點圖繼續多選 · 旋轉只套用選取頁面");
-        selectButton.setText(!pages.isEmpty() && selected.size() == pages.size() ? "取消" : "全選");
+        boolean hasSelection = !selected.isEmpty();
+        boolean allSelected = !pages.isEmpty() && selected.size() == pages.size();
+        selectButton.setText(allSelected ? "取消全選" : "全選");
+        PaperUi.captionIcon(selectButton, hasSelection ? R.drawable.pj_check : R.drawable.pj_box, ACCENT, true);
+        selectionLabel.setBackground(shape(hasSelection ? PaperUi.MINT : BG, 8, Color.TRANSPARENT));
+        selectionLabel.setTextColor(hasSelection ? ACCENT : MUTED);
         empty.setVisibility(pages.isEmpty() ? View.VISIBLE : View.GONE);
         grid.setVisibility(pages.isEmpty() ? View.GONE : View.VISIBLE);
         for (View control : controls) enable(control, !busy);
@@ -713,37 +796,87 @@ public final class MainActivity extends Activity {
         enable(rotateButton, !busy && !pages.isEmpty());
         enable(autoButton, !busy && !pages.isEmpty());
         enable(deleteButton, !busy && !selected.isEmpty());
+        if (exportSettingsButton != null) enable(exportSettingsButton, !busy && !pages.isEmpty());
         if (exportButton != null) enable(exportButton, !busy && !pages.isEmpty());
         if (shareButton != null) enable(shareButton, !busy && !pages.isEmpty());
         if (summary != null) summary.setText(pages.size() + " 頁合成 1 份 PDF");
-        if (lastExport != null) lastExport.setText(exportDetail);
+        if (lastExport != null) { lastExport.setText(exportDetail); lastExport.setVisibility(exportDetail.isEmpty() ? View.GONE : View.VISIBLE); }
         progressArea.setVisibility(busy ? View.VISIBLE : View.GONE);
         progressText.setText(status);
     }
 
     private void preview(int index) {
         if (busy || index < 0 || index >= pages.size()) return;
-        Dialog dialog = new Dialog(this, android.R.style.Theme_Material_NoActionBar);
+        Dialog dialog = new Dialog(this, android.R.style.Theme_Material_Light_NoActionBar);
         LinearLayout layout = column();
         layout.setBackgroundColor(BG);
-        layout.setPadding(dp(16), dp(12), dp(16), dp(12));
+        layout.setPadding(dp(15), dp(8), dp(15), dp(10));
+        layout.setOnApplyWindowInsetsListener((view, insets) -> {
+            view.setPadding(dp(15) + insets.getSystemWindowInsetLeft(), dp(8) + insets.getSystemWindowInsetTop(),
+                    dp(15) + insets.getSystemWindowInsetRight(), dp(10) + insets.getSystemWindowInsetBottom());
+            return insets.consumeSystemWindowInsets();
+        });
         final int[] current = {index};
-        TextView title = label("", 15, INK, true);
+        TextView title = label("", 16, INK, true);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout top = row();
+        top.addView(iconButton(R.drawable.pj_left, "關閉預覽", v -> dialog.dismiss()), lp(48, 48));
         top.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
-        top.addView(button("完成", false, v -> dialog.dismiss()), lp(70, 44));
+        top.addView(iconButton(R.drawable.pj_close, "完成預覽", v -> dialog.dismiss()), lp(48, 48));
         layout.addView(top);
-        TextView hint = label("雙指縮放 · 雙點放大 · 拖動查看", 11, MUTED, false);
-        hint.setPadding(0, dp(8), 0, dp(8));
-        layout.addView(hint);
+
+        TextView indexLabel = label("", 13, ACCENT, true);
+        indexLabel.setGravity(Gravity.CENTER);
+        layout.addView(indexLabel, lp(-1, 32));
+
         PaperPreview image = new PaperPreview(true);
+        image.setContentDescription("PDF 頁面預覽");
+        image.setBackground(shape(PANEL, 12, LINE));
         layout.addView(image, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout zoomRow = row();
+        zoomRow.setGravity(Gravity.END);
+        Button zoomOut = iconButton(R.drawable.pj_minus, "縮小預覽", v -> image.adjustZoom(image.zoom / 1.25f));
+        Button zoomIn = iconButton(R.drawable.pj_add, "放大預覽", v -> image.adjustZoom(image.zoom * 1.25f));
+        Button reset = iconButton(R.drawable.pj_reset, "重設預覽縮放", v -> image.adjustZoom(1f));
+        TextView zoomLevel = label("100%", 13, INK, true);
+        zoomLevel.setGravity(Gravity.CENTER);
+        image.zoomListener = () -> {
+            zoomLevel.setText(Math.round(image.zoom * 100f) + "%");
+            enable(zoomOut, image.zoom > 1f);
+            enable(zoomIn, image.zoom < 6f);
+            enable(reset, image.zoom > 1f);
+        };
+        zoomRow.addView(zoomOut, lp(48, 48));
+        zoomRow.addView(zoomLevel, lp(53, 48));
+        zoomRow.addView(zoomIn, lp(48, 48));
+        zoomRow.addView(reset, lp(48, 48));
+        layout.addView(zoomRow);
+        TextView hint = label("雙指縮放 · 雙點放大 · 拖動查看", 11, MUTED, false);
+        hint.setGravity(Gravity.CENTER);
+        layout.addView(hint, lp(-1, 24));
+
         LinearLayout nav = row();
         nav.setGravity(Gravity.CENTER);
         final Runnable[] load = new Runnable[1];
+        Button prev = button("上一頁", false, v -> { if (current[0] > 0) { current[0]--; load[0].run(); } });
+        Button next = button("下一頁", true, v -> { if (current[0] < pages.size() - 1) { current[0]++; load[0].run(); } });
+        Button rotate = button("旋轉", false, v -> {
+            PageItem p = pages.get(current[0]);
+            p.rotation = (p.rotation + 90) % 360;
+            changed();
+            load[0].run();
+        });
+        PaperUi.captionIcon(prev, R.drawable.pj_left, ACCENT, false);
+        PaperUi.captionIcon(rotate, R.drawable.pj_rotate, ACCENT, false);
+        PaperUi.captionIcon(next, R.drawable.pj_right, Color.WHITE, false);
         load[0] = () -> {
             PageItem item = pages.get(current[0]);
-            title.setText((current[0] + 1) + " / " + pages.size() + "  ·  " + item.sourceName);
+            title.setText(item.sourceName);
+            indexLabel.setText("第 " + (current[0] + 1) + " 頁 / 共 " + pages.size() + " 頁");
+            enable(prev, current[0] > 0);
+            enable(next, current[0] + 1 < pages.size());
             image.setBitmap(null, 0);
             int generation = ++previewGeneration;
             PageItem snapshot = item.copy();
@@ -754,25 +887,29 @@ public final class MainActivity extends Activity {
                         if (dialog.isShowing() && generation == previewGeneration) image.setBitmap(bitmap, 0);
                         else bitmap.recycle();
                     });
-                } catch (Exception e) { ui(() -> error("無法顯示頁面", e)); }
+                } catch (Exception e) {
+                    ui(() -> {
+                        if (dialog.isShowing() && generation == previewGeneration)
+                            error("無法顯示頁面", e);
+                    });
+                }
             });
         };
-        nav.addView(button("← 上一頁", false, v -> { if (current[0] > 0) { current[0]--; load[0].run(); } }), lp(100, 48));
-        nav.addView(gap(8));
-        nav.addView(button("↻ 旋轉", true, v -> {
-            PageItem p = pages.get(current[0]);
-            p.rotation = (p.rotation + 90) % 360;
-            changed();
-            load[0].run();
-        }), lp(100, 48));
-        nav.addView(gap(8));
-        nav.addView(button("下一頁 →", false, v -> { if (current[0] < pages.size() - 1) { current[0]++; load[0].run(); } }), lp(100, 48));
-        layout.addView(space(8));
+        for (Button b : new Button[]{prev, rotate, next}) {
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(48), 1);
+            params.setMargins(dp(3), 0, dp(3), 0);
+            nav.addView(b, params);
+        }
         layout.addView(nav);
         dialog.setContentView(layout);
         dialog.setOnDismissListener(d -> { previewGeneration++; image.setBitmap(null, 0); });
         dialog.show();
+        dialog.getWindow().setStatusBarColor(BG);
+        dialog.getWindow().setNavigationBarColor(BG);
+        dialog.getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR |
+                (android.os.Build.VERSION.SDK_INT >= 26 ? View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR : 0));
         dialog.getWindow().setLayout(-1, -1);
+        layout.requestApplyInsets();
         load[0].run();
     }
 
@@ -781,10 +918,10 @@ public final class MainActivity extends Activity {
         @Override public int getItemCount() { return pages.size(); }
         @Override public void onBindViewHolder(PageHolder h, int position) {
             PageItem p = pages.get(position);
-            h.card.setBackground(shape(PANEL, 10, selected.contains(p.id) ? ACCENT : LINE));
+            h.card.setBackground(shape(selected.contains(p.id) ? PaperUi.MINT : PANEL, 13, selected.contains(p.id) ? ACCENT : LINE));
             h.number.setText(String.format(Locale.ROOT, "%02d", position + 1));
-            h.check.setText(selected.contains(p.id) ? "✓" : "○");
-            h.check.setTextColor(selected.contains(p.id) ? SOFT : MUTED);
+            h.check.setSelected(selected.contains(p.id));
+            PaperUi.captionIcon(h.check, selected.contains(p.id) ? R.drawable.pj_check : R.drawable.pj_box, selected.contains(p.id) ? ACCENT : MUTED, true);
             h.check.setContentDescription("選取第 " + (position + 1) + " 頁");
             h.name.setText(p.sourceName);
             h.meta.setText((p.isPdf ? "PDF · 第 " + (p.sourcePage + 1) + " 頁" : "圖片") +
@@ -804,7 +941,8 @@ public final class MainActivity extends Activity {
             h.check.setOnClickListener(v -> {
                 if (busy) return;
                 if (!selected.remove(p.id)) selected.add(p.id);
-                notifyItemChanged(h.getBindingAdapterPosition());
+                int current = h.getBindingAdapterPosition();
+                if (current != RecyclerView.NO_POSITION) notifyItemChanged(current);
                 refresh();
             });
             h.rotate.setContentDescription("順時針旋轉第 " + (position + 1) + " 頁");
@@ -813,12 +951,16 @@ public final class MainActivity extends Activity {
             });
             h.more.setOnClickListener(v -> {
                 if (busy) return;
-                new AlertDialog.Builder(MainActivity.this).setTitle("第 " + (h.getBindingAdapterPosition() + 1) + " 頁")
+                if (h.getBindingAdapterPosition() == RecyclerView.NO_POSITION) return;
+                AlertDialog choices = PaperUi.dialog(MainActivity.this, "第 " + (h.getBindingAdapterPosition() + 1) + " 頁 · 頁面操作",
+                        R.drawable.pj_paper, false)
                     .setItems(new String[]{"移到最前", "移到最後", "選取 / 取消選取"}, (d, which) -> {
                         if (which == 0) { pages.remove(p); pages.add(0, p); changed(); }
                         else if (which == 1) { pages.remove(p); pages.add(p); changed(); }
                         else { if (!selected.remove(p.id)) selected.add(p.id); notifyDataSetChanged(); refresh(); }
-                    }).show();
+                    }).setNegativeButton("關閉", null).create();
+                PaperUi.show(choices);
+                choices.getWindow().setGravity(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
             });
         }
     }
@@ -837,10 +979,10 @@ public final class MainActivity extends Activity {
             params.setMargins(0, 0, dp(8), dp(10));
             card.setLayoutParams(params);
             LinearLayout top = row();
-            number = label("", 12, MUTED, true);
+            number = label("", 12, PaperUi.OCHER, true);
             top.addView(number, new LinearLayout.LayoutParams(0, dp(38), 1));
             number.setGravity(Gravity.CENTER_VERTICAL);
-            TextView drag = label("⠿", 19, MUTED, false);
+            Button drag = iconButton(R.drawable.pj_drag, "長按拖拉排序", null);
             drag.setGravity(Gravity.CENTER);
             drag.setContentDescription("長按拖拉排序");
             drag.setFocusable(true);
@@ -849,7 +991,7 @@ public final class MainActivity extends Activity {
                 return true;
             });
             top.addView(drag, lp(40, 44));
-            check = button("○", false, null);
+            check = iconButton(R.drawable.pj_box, "選取頁面", null);
             check.setBackgroundColor(Color.TRANSPARENT);
             top.addView(check, lp(44, 44));
             card.addView(top);
@@ -858,7 +1000,7 @@ public final class MainActivity extends Activity {
                 if (!busy) touchHelper.startDrag(this);
                 return true;
             });
-            image.setBackground(shape(Color.rgb(222, 224, 231), 5, Color.TRANSPARENT));
+            image.setBackground(shape(SURFACE, 7, LINE));
             card.addView(image, lp(-1, getResources().getConfiguration().screenHeightDp < 600 ? 105 : 160));
             name = label("", 12, INK, true);
             name.setSingleLine(true);
@@ -871,13 +1013,8 @@ public final class MainActivity extends Activity {
             meta.setEllipsize(TextUtils.TruncateAt.END);
             bottom.addView(meta, new LinearLayout.LayoutParams(0, dp(44), 1));
             meta.setGravity(Gravity.CENTER_VERTICAL);
-            rotate = button("↻", false, null);
-            rotate.setTextSize(21);
-            rotate.setBackgroundColor(Color.TRANSPARENT);
-            more = button("⋯", false, null);
-            more.setTextSize(20);
-            more.setContentDescription("頁面排序選項");
-            more.setBackgroundColor(Color.TRANSPARENT);
+            rotate = iconButton(R.drawable.pj_rotate, "旋轉頁面", null);
+            more = iconButton(R.drawable.pj_more, "頁面排序選項", null);
             drag.setOnClickListener(v -> more.performClick());
             bottom.addView(rotate, lp(44, 44));
             bottom.addView(more, lp(44, 44));
@@ -893,23 +1030,22 @@ public final class MainActivity extends Activity {
         private float zoom = 1, panX, panY;
         private final ScaleGestureDetector scale;
         private final GestureDetector gestures;
+        private Runnable zoomListener;
         PaperPreview(boolean zoomable) {
             super(MainActivity.this);
             this.zoomable = zoomable;
             setFocusable(true);
             scale = new ScaleGestureDetector(MainActivity.this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
                 @Override public boolean onScale(ScaleGestureDetector detector) {
-                    zoom = Math.max(1, Math.min(6, zoom * detector.getScaleFactor()));
-                    if (zoom == 1) panX = panY = 0;
-                    invalidate();
+                    adjustZoom(zoom * detector.getScaleFactor());
                     return true;
                 }
             });
             gestures = new GestureDetector(MainActivity.this, new GestureDetector.SimpleOnGestureListener() {
                 @Override public boolean onDown(MotionEvent e) { return true; }
-                @Override public boolean onDoubleTap(MotionEvent e) { zoom = zoom > 1 ? 1 : 2.5f; panX = panY = 0; invalidate(); return true; }
+                @Override public boolean onDoubleTap(MotionEvent e) { adjustZoom(zoom > 1 ? 1 : 2.0f); return true; }
                 @Override public boolean onScroll(MotionEvent a, MotionEvent b, float dx, float dy) {
-                    if (zoom > 1) { panX -= dx; panY -= dy; invalidate(); }
+                    if (zoom > 1) { panX -= dx; panY -= dy; keepPanInFrame(); invalidate(); }
                     return true;
                 }
                 @Override public boolean onSingleTapConfirmed(MotionEvent e) { performClick(); return true; }
@@ -920,9 +1056,26 @@ public final class MainActivity extends Activity {
             if (zoomable && bitmap != null && bitmap != next) bitmap.recycle();
             bitmap = next;
             angle = degrees;
-            zoom = 1;
             panX = panY = 0;
+            adjustZoom(1f);
+        }
+        private void adjustZoom(float requested) {
+            zoom = Math.max(1f, Math.min(6f, requested));
+            if (zoom <= 1f) panX = panY = 0;
+            keepPanInFrame();
+            if (zoomListener != null) zoomListener.run();
             invalidate();
+        }
+        private void keepPanInFrame() {
+            if (bitmap == null || bitmap.isRecycled()) return;
+            boolean sideways = angle % 180 != 0;
+            float width = sideways ? bitmap.getHeight() : bitmap.getWidth();
+            float height = sideways ? bitmap.getWidth() : bitmap.getHeight();
+            float fit = Math.max(0f, Math.min((getWidth() - dp(16)) / width, (getHeight() - dp(16)) / height));
+            float maxX = Math.max(0f, (fit * zoom * width - getWidth()) * .5f);
+            float maxY = Math.max(0f, (fit * zoom * height - getHeight()) * .5f);
+            panX = Math.max(-maxX, Math.min(maxX, panX));
+            panY = Math.max(-maxY, Math.min(maxY, panY));
         }
         @Override public boolean onTouchEvent(MotionEvent event) {
             if (!zoomable) return super.onTouchEvent(event);
@@ -956,7 +1109,7 @@ public final class MainActivity extends Activity {
     private String message(Exception e) { return e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(); }
     private void error(String title, Exception e) {
         android.util.Log.e("PaperJoin", title, e);
-        new AlertDialog.Builder(this).setTitle(title).setMessage(message(e)).setPositiveButton("知道了", null).show();
+        PaperUi.show(PaperUi.dialog(this, title, R.drawable.pj_warn, true).setMessage(message(e)).setPositiveButton("知道了", null));
     }
     private void enable(View view, boolean value) { view.setEnabled(value); view.setAlpha(value ? 1 : .38f); }
     private int dp(float value) { return (int) (value * getResources().getDisplayMetrics().density + .5f); }
@@ -979,17 +1132,21 @@ public final class MainActivity extends Activity {
         return drawable;
     }
     private Button button(String text, boolean primary, View.OnClickListener listener) {
-        Button b = new Button(this);
-        b.setAllCaps(false); b.setText(text); b.setTextSize(12); b.setTextColor(INK);
-        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        b.setMinHeight(0); b.setMinimumHeight(0); b.setMinWidth(0); b.setMinimumWidth(0);
-        b.setPadding(dp(8), 0, dp(8), 0);
-        b.setStateListAnimator(null);
-        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff), shape(primary ? ACCENT : SURFACE, 8, primary ? Color.TRANSPARENT : LINE), null));
-        b.setOnClickListener(listener);
+        return PaperUi.button(this, text, primary, listener);
+    }
+    private Button iconButton(int icon, String description, View.OnClickListener listener) {
+        return PaperUi.iconButton(this, icon, description, listener);
+    }
+    private Button toolbarButton(String text, int icon, View.OnClickListener listener) {
+        Button b = button(text, false, listener);
+        b.setTextSize(11);
+        b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x2413685c),
+                shape(Color.TRANSPARENT, 9, Color.TRANSPARENT), shape(Color.WHITE, 9, Color.TRANSPARENT)));
+        PaperUi.captionIcon(b, icon, ACCENT, true);
+        b.setPadding(dp(2), dp(6), dp(2), dp(5));
         return b;
     }
-    private Button tool(String text, View.OnClickListener listener) { return button(text, false, listener); }
+
     private static String size(long bytes) {
         return bytes < 1024 * 1024 ? String.format(Locale.ROOT, "%.0f KB", bytes / 1024.0) :
             String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024));
